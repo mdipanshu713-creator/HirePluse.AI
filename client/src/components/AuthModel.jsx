@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
-import { signInWithPopup } from 'firebase/auth';
+import { signInWithPopup, getIdToken } from 'firebase/auth';
 import { auth, provider } from '../utils/firebase';
 import { ServerUrl } from '../App';
 import axios from 'axios';
@@ -24,12 +24,20 @@ function AuthModal({ onClose }) {
       const response = await signInWithPopup(auth, provider);
       const { displayName: name, email, uid } = response.user;
 
+      // Get the Firebase ID token to authenticate with the backend
+      const token = await getIdToken(response.user);
+
       const url = new URL('api/auth/google', ServerUrl).toString();
       
       const result = await axios.post(
         url,
         { name, email, uid },
-        { withCredentials: true }
+        { 
+          withCredentials: true,
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        }
       );
       
       // This triggers the useEffect above to close the modal instantly
