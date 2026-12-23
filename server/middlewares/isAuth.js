@@ -1,24 +1,34 @@
 import jwt from "jsonwebtoken";
 
 const isAuth = async (req, res, next) => {
-    try {
-        const { token } = req.cookies;
+  try {
+    // 1. Try to get token from cookies (or fallback to Authorization header)
+    let token = req.cookies?.token;
 
-        if (!token) {
-            return res.status(401).json({ message: "User does not have a token" });
-        }
-
-        // If this fails, it throws an error and jumps to catch
-        const verifyToken = jwt.verify(token, process.env.JWT_SECRET);
-
-        // Extract the ID based on what you signed in token.js
-        req.userId = verifyToken.userId; 
-
-        next();
-    } catch (error) {
-        // 401 Unauthorized for bad/expired tokens
-        return res.status(401).json({ message: `Invalid or expired token: ${error.message}` });
+    if (!token && req.headers.authorization && req.headers.authorization.startsWith("Bearer ")) {
+      token = req.headers.authorization.split(" ")[1];
     }
+
+    if (!token) {
+      return res.status(401).json({ message: "User does not have a token" });
+    }
+
+    // 2. Verify token
+    const verifyToken = jwt.verify(token, process.env.JWT_SECRET);
+
+    // 3. Extract userId (handle both possible payload shapes)
+    req.userId = verifyToken.userId || verifyToken.id || verifyToken._id;
+
+    if (!req.userId) {
+      return res.status(401).json({ message: "Invalid token payload" });
+    }
+
+    next();
+  } catch (error) {
+    return res.status(401).json({
+      message: `Invalid or expired token: ${error.message}`,
+    });
+  }
 };
 
 export default isAuth;
