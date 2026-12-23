@@ -12,7 +12,7 @@ import InterviewReport from "./pages/interviewReport";
 // ✅ ADDED: missing detail report page import
 import InterviewReportDetail from "./pages/InterviewReportDetail";
 
-export const ServerUrl = 'http://localhost:8000';
+export const ServerUrl = 'https://hirep.onrender.com';
 
 function App() {
   const [loading, setLoading] = useState(true);
