@@ -23,8 +23,8 @@ export const googleAuth = async (req, res) => {
     // 4. Put token in cookie
     res.cookie("token", token, {
       httpOnly: true,
-      secure: true,
-      sameSite: "none",
+      secure: true,       // Required for HTTPS on Render
+      sameSite: "none",   // Required for cross-origin (frontend & backend on different domains)
       maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
     });
 
@@ -40,10 +40,11 @@ export const googleAuth = async (req, res) => {
 
 export const logout = async (req, res) => {
   try {
+    // Must use the EXACT same attributes as when setting the cookie, otherwise browser won't clear it
     res.clearCookie("token", {
       httpOnly: true,
-      secure: false,
-      sameSite: "lax",
+      secure: true,
+      sameSite: "none",
     });
     return res.status(200).json({ message: "LogOut Successfully" });
   } catch (error) {
