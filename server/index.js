@@ -14,7 +14,7 @@ const app = express();
 
 // 1. CORS Configuration (Must be before routes)
 app.use(cors({
-  origin: "http://localhost:5173", // Your Vite frontend port
+  origin: "https://hirep-client.onrender.com", // Your Vite frontend port
   credentials: true,               // Allow cookies/credentials
   methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
   allowedHeaders: ["Content-Type", "Authorization"]
