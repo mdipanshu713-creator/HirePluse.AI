@@ -8,9 +8,10 @@ import Navbar from './components/Navbar';
 import { setUserData } from './redux/userSlice';
 import InterviewPage from './pages/InterviewPage';
 import InterviewReport from "./pages/interviewReport";
-
-// ✅ ADDED: missing detail report page import
 import InterviewReportDetail from "./pages/InterviewReportDetail";
+
+// ✅ Global Axios setting: send cookies on EVERY request
+axios.defaults.withCredentials = true;
 
 export const ServerUrl = 'https://hirep.onrender.com';
 
@@ -22,7 +23,6 @@ function App() {
     const getUser = async () => {
       try {
         const result = await axios.get(`${ServerUrl}/api/auth/me`, {
-          withCredentials: true,
           timeout: 5000,
         });
         dispatch(setUserData(result.data));
@@ -53,7 +53,6 @@ function App() {
         <Route path="/history" element={<InterviewReport />} />
         <Route path="/report/:id" element={<InterviewReportDetail />} />
         <Route path="/credits" element={<Credits />} />
-
       </Routes>
     </>
   );
