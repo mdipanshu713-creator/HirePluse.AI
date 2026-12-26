@@ -6,6 +6,16 @@ The platform combines Artificial Intelligence, real-time communication, computer
 
 🌐 **Live Demo:** https://hirep-client.onrender.com/
 
+
+
+https://github.com/user-attachments/assets/317ecf77-b118-424b-8901-58ed0efdd862
+
+
+
+
+
+
+
 ---
 
 ## ✨ Key Features
