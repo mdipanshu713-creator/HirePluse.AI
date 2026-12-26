@@ -17,7 +17,7 @@ export const askAi = async (messages) => {
         const response = await axios.post(
             "https://openrouter.ai/api/v1/chat/completions",
             {
-                model: "openai/gpt-4o-mini",
+                model: "nvidia/nemotron-3.5-super-vl:free",
                 messages: messages,
             },
             {
