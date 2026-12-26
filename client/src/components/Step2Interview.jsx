@@ -78,6 +78,7 @@ function Step2Interview({ interviewData, onFinish }) {
     const [terminationReason, setTerminationReason] = useState("");
 
     const recognitionRef = useRef(null);
+    const finalTranscriptRef = useRef(""); // ✅ Holds finalized speech only
     const timerRef = useRef(null);
     const startTimeRef = useRef(null);
     const videoRef = useRef(null);
@@ -157,26 +158,18 @@ function Step2Interview({ interviewData, onFinish }) {
     useEffect(() => {
         if (!cameraOn || terminated) return;
 
-        // ---- Tab switch detection ----
         const handleVisibility = () => {
-            if (document.hidden) {
-                triggerCheat("Tab switch detected", "tabSwitch");
-            }
+            if (document.hidden) triggerCheat("Tab switch detected", "tabSwitch");
         };
-        const handleBlur = () => {
-            triggerCheat("Window lost focus", "tabSwitch");
-        };
+        const handleBlur = () => triggerCheat("Window lost focus", "tabSwitch");
 
         document.addEventListener("visibilitychange", handleVisibility);
         window.addEventListener("blur", handleBlur);
 
-        // ---- Face detection loop (every 2s) ----
         const FaceDetectorCtor = window.FaceDetector;
 
         faceCheckRef.current = setInterval(async () => {
             if (!cameraVideoRef.current || terminated) return;
-
-            // Fallback: if FaceDetector unsupported, skip gracefully
             if (!FaceDetectorCtor) return;
 
             try {
@@ -189,7 +182,7 @@ function Step2Interview({ interviewData, onFinish }) {
                     triggerCheat("Multiple faces detected", "multipleFaces");
                 }
             } catch (err) {
-                // ignore detection errors silently
+                // ignore
             }
         }, 2000);
 
@@ -200,11 +193,9 @@ function Step2Interview({ interviewData, onFinish }) {
         };
     }, [cameraOn, terminated]);
 
-    // ✅ Central cheat trigger
     const triggerCheat = async (reason, flag) => {
         if (terminated) return;
 
-        // Set flag
         cheatFlagsRef.current = {
             ...cheatFlagsRef.current,
             [flag]: true,
@@ -214,11 +205,9 @@ function Step2Interview({ interviewData, onFinish }) {
         const newCount = cheatCount + 1;
         setCheatCount(newCount);
 
-        // Show warning
         setCheatWarning(`⚠️ ${reason} — Violation ${newCount}/${CHEAT_THRESHOLD}`);
         setTimeout(() => setCheatWarning(""), 4000);
 
-        // Report to backend
         if (interviewId) {
             try {
                 const res = await axios.post(
@@ -227,21 +216,15 @@ function Step2Interview({ interviewData, onFinish }) {
                     { withCredentials: true }
                 );
 
-                if (res.data?.terminated) {
-                    terminateInterview(reason);
-                }
+                if (res.data?.terminated) terminateInterview(reason);
             } catch (err) {
                 console.warn("Cheat report error:", err?.message);
             }
         }
 
-        // Local fallback termination
-        if (newCount >= CHEAT_THRESHOLD) {
-            terminateInterview(reason);
-        }
+        if (newCount >= CHEAT_THRESHOLD) terminateInterview(reason);
     };
 
-    // ✅ Terminate interview
     const terminateInterview = (reason) => {
         setTerminated(true);
         setTerminationReason(reason || "Cheating detected");
@@ -326,26 +309,46 @@ function Step2Interview({ interviewData, onFinish }) {
     }, []);
 
     // ============================================================
-    // Speech recognition
+    // ✅ FIXED Speech recognition
     // ============================================================
     useEffect(() => {
         const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
         if (!SpeechRecognition) return;
+
         const recognition = new SpeechRecognition();
         recognition.continuous = true;
         recognition.interimResults = true;
         recognition.lang = "en-US";
+
         recognition.onresult = (event) => {
-            let finalText = "";
+            let interim = "";
+
             for (let i = event.resultIndex; i < event.results.length; i++) {
-                finalText += event.results[i][0].transcript + " ";
+                const result = event.results[i];
+                const text = result[0].transcript;
+
+                if (result.isFinal) {
+                    // ✅ Append only finalized text to the persistent buffer
+                    finalTranscriptRef.current += text + " ";
+                } else {
+                    // ✅ Interim text is temporary — will be overwritten next event
+                    interim += text;
+                }
             }
-            setTranscript((prev) => (prev + finalText).trim());
+
+            // Show finalized + current interim (interim is NOT saved permanently)
+            setTranscript((finalTranscriptRef.current + interim).trim());
         };
+
         recognition.onerror = () => setIsListening(false);
         recognition.onend = () => setIsListening(false);
+
         recognitionRef.current = recognition;
-        return () => { recognition.stop(); window.speechSynthesis.cancel(); };
+
+        return () => {
+            recognition.stop();
+            window.speechSynthesis.cancel();
+        };
     }, []);
 
     // ============================================================
@@ -410,16 +413,33 @@ function Step2Interview({ interviewData, onFinish }) {
         speakNext();
     };
 
+    // ============================================================
+    // ✅ FIXED toggleListening
+    // ============================================================
     const toggleListening = () => {
         if (!recognitionRef.current) return alert("Voice not supported in this browser.");
+
         if (isListening) {
             recognitionRef.current.stop();
             setIsListening(false);
         } else {
+            // Reset buffers cleanly before starting a fresh recording
+            finalTranscriptRef.current = "";
             setTranscript("");
-            recognitionRef.current.start();
-            setIsListening(true);
+            try {
+                recognitionRef.current.start();
+                setIsListening(true);
+            } catch (e) {
+                console.warn("Recognition start error:", e);
+            }
         }
+    };
+
+    // ✅ Typing support: sync manual edits into the persistent buffer
+    const handleTranscriptChange = (e) => {
+        const val = e.target.value;
+        setTranscript(val);
+        finalTranscriptRef.current = val ? val + " " : "";
     };
 
     const handleLanguageChange = (e) => {
@@ -430,7 +450,7 @@ function Step2Interview({ interviewData, onFinish }) {
     };
 
     // ============================================================
-    // Submit Answer (sends cheat flags)
+    // Submit Answer
     // ============================================================
     const handleSubmit = async (autoSubmit = false) => {
         if (terminated) return;
@@ -461,18 +481,16 @@ function Step2Interview({ interviewData, onFinish }) {
                         timeTaken,
                     },
                     cameraMetrics: { cameraOn, toggles: cameraToggles },
-                    cheatFlags: cheatFlagsRef.current, // ✅ send cheat flags
+                    cheatFlags: cheatFlagsRef.current,
                 },
                 { withCredentials: true }
             );
 
-            // ✅ Backend terminated due to cheating
             if (res.data?.terminated) {
                 terminateInterview("Too many cheating violations");
                 return;
             }
 
-            // Reset per-question cheat flags (keep count)
             cheatFlagsRef.current = {
                 noFace: false,
                 multipleFaces: false,
@@ -518,6 +536,7 @@ function Step2Interview({ interviewData, onFinish }) {
         setCurrentIndex(nextIndex);
         setCurrentQuestion(questions[nextIndex]);
         setTranscript("");
+        finalTranscriptRef.current = ""; // ✅ clear persistent buffer on new question
 
         localStorage.setItem(
             SESSION_KEY,
@@ -581,7 +600,6 @@ function Step2Interview({ interviewData, onFinish }) {
     return (
         <div className="min-h-screen bg-slate-950 flex flex-col relative">
 
-            {/* ✅ Cheat warning toast */}
             {cheatWarning && (
                 <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[100] bg-rose-500 text-white font-bold px-5 py-3 rounded-xl shadow-2xl animate-pulse">
                     {cheatWarning}
@@ -611,7 +629,6 @@ function Step2Interview({ interviewData, onFinish }) {
                 </div>
 
                 <div className="flex items-center gap-4">
-                    {/* ✅ Cheat count */}
                     <span
                         className={`text-xs font-bold px-2.5 py-1 rounded-full ${
                             cheatCount > 0
@@ -644,7 +661,7 @@ function Step2Interview({ interviewData, onFinish }) {
             {/* MAIN LAYOUT */}
             <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-0 max-w-[1600px] w-full mx-auto">
 
-                {/* LEFT: QUESTION + ANSWER / CODE EDITOR */}
+                {/* LEFT */}
                 <div className="lg:col-span-8 flex flex-col border-r border-slate-800 min-h-[70vh]">
 
                     <div className="p-6 border-b border-slate-800">
@@ -709,7 +726,7 @@ function Step2Interview({ interviewData, onFinish }) {
                             <div className="flex-1 bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col min-h-[320px]">
                                 <textarea
                                     value={transcript}
-                                    onChange={(e) => setTranscript(e.target.value)}
+                                    onChange={handleTranscriptChange}
                                     placeholder="Your answer will appear here as you speak (you can also type)..."
                                     className="flex-1 w-full bg-transparent text-white placeholder-slate-500 focus:outline-none resize-none text-base leading-relaxed"
                                 />
@@ -753,7 +770,7 @@ function Step2Interview({ interviewData, onFinish }) {
                     </div>
                 </div>
 
-                {/* RIGHT: AI AVATAR + CAMERA + PROGRESS */}
+                {/* RIGHT */}
                 <div className="lg:col-span-4 bg-slate-900/60 p-6 flex flex-col gap-5">
 
                     <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 flex flex-col items-center">
