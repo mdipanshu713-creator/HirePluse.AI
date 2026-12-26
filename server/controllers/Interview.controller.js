@@ -13,13 +13,112 @@ const pdfjsDistPath = require.resolve("pdfjs-dist/package.json");
 const standardFontDataUrl =
     path.join(path.dirname(pdfjsDistPath), "standard_fonts").replace(/\\/g, "/") + "/";
 
-const TIME_LIMITS = { easy: 60, medium: 90, hard: 120, coding: 180 };
+/* ============================================================
+   ✅ TIME LIMITS (in MINUTES)
+   Theory / HR / Behavioral:
+     Easy   -> 3 min   (180 sec)
+     Medium -> 4 min   (240 sec)
+     Hard   -> 4.5 min (270 sec)
+   Coding:
+     Easy   -> 8 min   (480 sec)
+     Medium -> 20 min  (1200 sec)
+     Hard   -> 30 min  (1800 sec)
+   ============================================================ */
+const THEORY_TIME_MIN = { easy: 3, medium: 4, hard: 4.5 };
+const CODING_TIME_MIN = { easy: 8, medium:20, hard: 30 };
+
+const toSeconds = (mins) => Math.round(mins * 60);
+
+const TIME_LIMITS = {
+    easy: toSeconds(THEORY_TIME_MIN.easy),
+    medium: toSeconds(THEORY_TIME_MIN.medium),
+    hard: toSeconds(THEORY_TIME_MIN.hard),
+};
+
+const CODING_TIME_LIMITS = {
+    easy: toSeconds(CODING_TIME_MIN.easy),
+    medium: toSeconds(CODING_TIME_MIN.medium),
+    hard: toSeconds(CODING_TIME_MIN.hard),
+};
+
+const MIN_TIME = 30;
+const MAX_TIME = 1800; // 30 min
 
 // ✅ Each interview costs 50 credits
 const INTERVIEW_COST = 50;
 
 // ✅ Cheating detection config
-const CHEAT_THRESHOLD = 3; // terminate after 3 flagged violations
+const CHEAT_THRESHOLD = 3;
+
+/* ============================================================
+   Helper: Normalize AI-generated questions
+   - Maps difficulty text -> easy / medium / hard
+   - Derives timeLimit (in seconds) from difficulty & type
+   ============================================================ */
+const normalizeQuestions = (raw, defaultType, isCoding = false) => {
+    let arr = [];
+
+    if (Array.isArray(raw)) {
+        arr = raw;
+    } else if (typeof raw === "string") {
+        const cleaned = raw.replace(/```json/g, "").replace(/```/g, "").trim();
+        try {
+            const parsed = JSON.parse(cleaned);
+            if (Array.isArray(parsed)) arr = parsed;
+            else if (Array.isArray(parsed?.questions)) arr = parsed.questions;
+        } catch {
+            arr = cleaned
+                .split("\n")
+                .map((line) => line.trim())
+                .filter(Boolean)
+                .map((q) => ({ question: q }));
+        }
+    }
+
+    const mapDifficulty = (rawDiff) => {
+        const d = String(rawDiff || "").toLowerCase().trim();
+        if (d.includes("easy") || d.includes("basic") || d.includes("simple")) return "easy";
+        if (
+            d.includes("hard") ||
+            d.includes("complex") ||
+            d.includes("advanced") ||
+            d.includes("difficult")
+        )
+            return "hard";
+        if (d.includes("medium") || d.includes("intermediate") || d.includes("moderate"))
+            return "medium";
+        return "medium";
+    };
+
+    const fallbackDiffs = ["easy", "easy", "medium", "medium", "hard"];
+
+    return arr
+        .map((item, idx) => {
+            const qText =
+                typeof item === "string"
+                    ? item.trim()
+                    : typeof item?.question === "string"
+                    ? item.question.trim()
+                    : "";
+            if (!qText) return null;
+
+            let diff = mapDifficulty(item?.difficulty);
+            if (!item?.difficulty) diff = fallbackDiffs[idx] || "medium";
+
+            // Derive seconds strictly from difficulty & type (not raw AI timer)
+            let tl = isCoding ? CODING_TIME_LIMITS[diff] : TIME_LIMITS[diff];
+
+            tl = Math.max(MIN_TIME, Math.min(MAX_TIME, Math.round(tl)));
+
+            return {
+                question: qText,
+                difficulty: diff,
+                type: defaultType,
+                timeLimit: tl, // seconds (used by frontend countdown)
+            };
+        })
+        .filter(Boolean);
+};
 
 /* ============================================================
    1. ANALYZE RESUME
@@ -117,7 +216,7 @@ Return strictly JSON:
 };
 
 /* ============================================================
-   2. GENERATE QUESTIONS (credits checked + deducted)
+   2. GENERATE QUESTIONS
    ============================================================ */
 export const generateQuestion = async (req, res) => {
     try {
@@ -133,7 +232,6 @@ export const generateQuestion = async (req, res) => {
         const user = await User.findById(req.userId);
         if (!user) return res.status(404).json({ message: "User not found." });
 
-        // Credit check
         if ((user.credits || 0) < INTERVIEW_COST) {
             return res.status(403).json({
                 message: `Not enough credits. You need ${INTERVIEW_COST} credits to start an interview.`,
@@ -154,9 +252,6 @@ Skills: ${skillsText}
 Resume: ${safeResume}
 `.trim();
 
-        const parseLines = (txt) =>
-            txt.split("\n").map((q) => q.trim()).filter((q) => q.length > 0);
-
         let questionDocs = [];
         const modeLower = mode.toLowerCase();
 
@@ -166,9 +261,15 @@ Resume: ${safeResume}
                 {
                     role: "system",
                     content: `You are a real human interviewer conducting a professional technical interview.
-Generate exactly 5 conceptual/theoretical technical questions.
-Rules: single complete sentence, 15-25 words, no numbering, one per line, conversational, realistic.
-Difficulty: Q1 easy, Q2 easy, Q3 medium, Q4 medium, Q5 hard.`,
+Generate exactly 5 conceptual/theoretical technical questions relevant to the candidate.
+Return ONLY a valid JSON array of exactly 5 objects (no markdown, no explanation):
+[
+  { "question": "string", "difficulty": "easy|medium|hard" }
+]
+Rules:
+- "question": single complete conversational sentence, no numbering.
+- "difficulty": easy, medium, or hard based on actual complexity.
+- Time limits handled by system (in minutes): easy=3, medium=4, hard=4.5.`,
                 },
                 { role: "user", content: userPrompt },
             ];
@@ -178,8 +279,14 @@ Difficulty: Q1 easy, Q2 easy, Q3 medium, Q4 medium, Q5 hard.`,
                     role: "system",
                     content: `You are a senior technical interviewer conducting a coding round.
 Generate exactly 5 technical coding questions.
-Rules: single sentence describing coding problem, no numbering, one per line.
-Difficulty: Q1 easy, Q2 easy, Q3 medium, Q4 medium, Q5 hard.`,
+Return ONLY a valid JSON array of exactly 5 objects (no markdown, no explanation):
+[
+  { "question": "string", "difficulty": "easy|medium|hard" }
+]
+Rules:
+- "question": single sentence describing the coding problem, no numbering.
+- "difficulty": easy, medium, or hard based on actual complexity.
+- Time limits handled by system (in minutes): easy=8, medium=20, hard=30.`,
                 },
                 { role: "user", content: userPrompt },
             ];
@@ -189,39 +296,14 @@ Difficulty: Q1 easy, Q2 easy, Q3 medium, Q4 medium, Q5 hard.`,
                 askAi(codingMessages),
             ]);
 
-            const theoryQuestions = parseLines(theoryRaw).slice(0, 5);
-            const codingQuestions = parseLines(codingRaw).slice(0, 5);
-            const all = [...theoryQuestions, ...codingQuestions];
+            const theoryQuestions = normalizeQuestions(theoryRaw, "theory", false).slice(0, 5);
+            const codingQuestions = normalizeQuestions(codingRaw, "coding", true).slice(0, 5);
 
-            if (!all.length) {
+            questionDocs = [...theoryQuestions, ...codingQuestions];
+
+            if (!questionDocs.length) {
                 return res.status(502).json({ message: "AI did not return any questions" });
             }
-
-            const config = [
-                { difficulty: "easy", type: "theory" },
-                { difficulty: "easy", type: "theory" },
-                { difficulty: "medium", type: "theory" },
-                { difficulty: "medium", type: "theory" },
-                { difficulty: "hard", type: "theory" },
-                { difficulty: "easy", type: "coding" },
-                { difficulty: "easy", type: "coding" },
-                { difficulty: "medium", type: "coding" },
-                { difficulty: "medium", type: "coding" },
-                { difficulty: "hard", type: "coding" },
-            ];
-
-            questionDocs = all.map((q, i) => {
-                const cfg = config[i] || { difficulty: "medium", type: "theory" };
-                return {
-                    question: q,
-                    difficulty: cfg.difficulty,
-                    type: cfg.type,
-                    timeLimit:
-                        cfg.type === "coding"
-                            ? TIME_LIMITS.coding
-                            : TIME_LIMITS[cfg.difficulty] || TIME_LIMITS.medium,
-                };
-            });
         }
         // HR
         else if (modeLower.includes("hr")) {
@@ -229,27 +311,23 @@ Difficulty: Q1 easy, Q2 easy, Q3 medium, Q4 medium, Q5 hard.`,
                 {
                     role: "system",
                     content: `You are an HR interviewer. Generate exactly 5 HR questions.
-Rules: single sentence, no numbering, one per line, conversational.
-Difficulty: Q1 easy, Q2 easy, Q3 medium, Q4 medium, Q5 hard.`,
+Return ONLY a valid JSON array of exactly 5 objects:
+[
+  { "question": "string", "difficulty": "easy|medium|hard" }
+]
+Rules:
+- single complete sentence, no numbering.
+- time limits handled by system (in minutes): easy=3, medium=4, hard=4.5.`,
                 },
                 { role: "user", content: userPrompt },
             ];
 
             const aiResponse = await askAi(hrMessages);
-            const all = parseLines(aiResponse).slice(0, 5);
+            questionDocs = normalizeQuestions(aiResponse, "hr", false).slice(0, 5);
 
-            if (!all.length) return res.status(502).json({ message: "AI did not return any questions" });
-
-            const difficulties = ["easy", "easy", "medium", "medium", "hard"];
-            questionDocs = all.map((q, i) => {
-                const difficulty = difficulties[i] || "medium";
-                return {
-                    question: q,
-                    difficulty,
-                    type: "hr",
-                    timeLimit: TIME_LIMITS[difficulty],
-                };
-            });
+            if (!questionDocs.length) {
+                return res.status(502).json({ message: "AI did not return any questions" });
+            }
         }
         // BEHAVIORAL
         else {
@@ -257,27 +335,24 @@ Difficulty: Q1 easy, Q2 easy, Q3 medium, Q4 medium, Q5 hard.`,
                 {
                     role: "system",
                     content: `You are a behavioral interviewer. Generate exactly 5 STAR-style questions.
-Rules: single sentence, start with "Tell me about a time..." or "Describe a situation...", no numbering, one per line.
-Difficulty: Q1 easy, Q2 easy, Q3 medium, Q4 medium, Q5 hard.`,
+Each question starts with "Tell me about a time..." or "Describe a situation...".
+Return ONLY a valid JSON array of exactly 5 objects:
+[
+  { "question": "string", "difficulty": "easy|medium|hard" }
+]
+Rules:
+- single complete sentence, no numbering.
+- time limits handled by system (in minutes): easy=3, medium=4, hard=4.5.`,
                 },
                 { role: "user", content: userPrompt },
             ];
 
             const aiResponse = await askAi(behavioralMessages);
-            const all = parseLines(aiResponse).slice(0, 5);
+            questionDocs = normalizeQuestions(aiResponse, "behavioral", false).slice(0, 5);
 
-            if (!all.length) return res.status(502).json({ message: "AI did not return any questions" });
-
-            const difficulties = ["easy", "easy", "medium", "medium", "hard"];
-            questionDocs = all.map((q, i) => {
-                const difficulty = difficulties[i] || "medium";
-                return {
-                    question: q,
-                    difficulty,
-                    type: "behavioral",
-                    timeLimit: TIME_LIMITS[difficulty],
-                };
-            });
+            if (!questionDocs.length) {
+                return res.status(502).json({ message: "AI did not return any questions" });
+            }
         }
 
         const interview = await Interview.create({
@@ -290,7 +365,6 @@ Difficulty: Q1 easy, Q2 easy, Q3 medium, Q4 medium, Q5 hard.`,
             status: "Incomplete",
         });
 
-        // Deduct credits after creation
         user.credits = (user.credits || 0) - INTERVIEW_COST;
         await user.save();
 
@@ -302,7 +376,8 @@ Difficulty: Q1 easy, Q2 easy, Q3 medium, Q4 medium, Q5 hard.`,
                 question: q.question,
                 difficulty: q.difficulty,
                 type: q.type,
-                timeLimit: q.timeLimit,
+                timeLimit: q.timeLimit,          // seconds (for timer)
+                timeLimitMinutes: +(q.timeLimit / 60).toFixed(2), // minutes (for display)
             })),
             creditsLeft: user.credits,
         });
@@ -313,7 +388,7 @@ Difficulty: Q1 easy, Q2 easy, Q3 medium, Q4 medium, Q5 hard.`,
 };
 
 /* ============================================================
-   3. SUBMIT ANSWER (voice + camera + cheat-aware)
+   3. SUBMIT ANSWER
    ============================================================ */
 export const submitAnswer = async (req, res) => {
     try {
@@ -324,7 +399,7 @@ export const submitAnswer = async (req, res) => {
             timeTaken,
             voiceMetrics,
             cameraMetrics,
-            cheatFlags, // ✅ NEW: from frontend face/tab detection
+            cheatFlags,
         } = req.body;
 
         if (!interviewId || questionIndex === undefined) {
@@ -338,7 +413,6 @@ export const submitAnswer = async (req, res) => {
             return res.status(403).json({ message: "Not authorized." });
         }
 
-        // ✅ If interview was already terminated, block further answers
         if (interview.status === "Terminated") {
             return res.status(403).json({
                 message: "Interview terminated due to cheating.",
@@ -364,7 +438,6 @@ export const submitAnswer = async (req, res) => {
             toggles: Number(cameraMetrics?.toggles) || 0,
         };
 
-        // ✅ Cheat signals from frontend (face missing, multiple faces, tab switch)
         const safeCheatFlags = {
             noFace: Boolean(cheatFlags?.noFace),
             multipleFaces: Boolean(cheatFlags?.multipleFaces),
@@ -373,12 +446,10 @@ export const submitAnswer = async (req, res) => {
             count: Number(cheatFlags?.count) || 0,
         };
 
-        // ✅ Accumulate cheat count across questions
         const prevCount = interview.cheatCount || 0;
         const newCheatCount = prevCount + safeCheatFlags.count;
         interview.cheatCount = newCheatCount;
 
-        // ✅ Terminate immediately if threshold crossed
         if (newCheatCount >= CHEAT_THRESHOLD) {
             interview.status = "Terminated";
             interview.terminationReason = "Cheating detected (face/tab violations)";
@@ -418,7 +489,7 @@ export const submitAnswer = async (req, res) => {
             });
         }
 
-        // Time exceeded
+        // Time exceeded check (question.timeLimit is in seconds)
         const exceeded =
             typeof timeTaken === "number" &&
             question.timeLimit > 0 &&
@@ -456,7 +527,6 @@ export const submitAnswer = async (req, res) => {
         const isHR = question.type === "hr";
         const isBehavioral = question.type === "behavioral";
 
-        // ✅ Cheat-aware AI prompt
         const cheatNote =
             safeCheatFlags.count > 0
                 ? `\n⚠️ Cheating signals detected: noFace=${safeCheatFlags.noFace}, multipleFaces=${safeCheatFlags.multipleFaces}, lookingAway=${safeCheatFlags.lookingAway}, tabSwitch=${safeCheatFlags.tabSwitch}. Reduce Confidence score significantly for this answer.`
@@ -495,6 +565,7 @@ Return ONLY valid JSON:
                 content: `Question: ${question.question}
 Answer: ${answer}
 Candidate spoke ${safeVoiceMetrics.wordCount} words in ${safeVoiceMetrics.timeTaken} seconds (${safeVoiceMetrics.wpm} WPM).
+Time limit for this question: ${question.timeLimit}s (${(question.timeLimit / 60).toFixed(1)} min).
 Camera was ${safeCameraMetrics.cameraOn ? "ON" : "OFF"} with ${safeCameraMetrics.toggles} toggles.
 Cheat flags: ${JSON.stringify(safeCheatFlags)}`,
             },
@@ -539,6 +610,8 @@ Cheat flags: ${JSON.stringify(safeCheatFlags)}`,
             finalScore,
             feedback,
             timeExceeded: false,
+            timeLimit: question.timeLimit,
+            timeLimitMinutes: +(question.timeLimit / 60).toFixed(2),
             voiceMetrics: safeVoiceMetrics,
             cameraMetrics: safeCameraMetrics,
             cheatFlags: safeCheatFlags,
@@ -553,7 +626,7 @@ Cheat flags: ${JSON.stringify(safeCheatFlags)}`,
 };
 
 /* ============================================================
-   3b. REPORT CHEATING (instant termination endpoint)
+   3b. REPORT CHEATING
    ============================================================ */
 export const reportCheating = async (req, res) => {
     try {
@@ -571,7 +644,6 @@ export const reportCheating = async (req, res) => {
 
         interview.cheatCount = (interview.cheatCount || 0) + 1;
 
-        // Terminate immediately if threshold crossed
         if (interview.cheatCount >= CHEAT_THRESHOLD) {
             interview.status = "Terminated";
             interview.terminationReason = reason || "Cheating detected by camera";
@@ -692,6 +764,8 @@ export const finishInterview = async (req, res) => {
                 question: q.question,
                 type: q.type || "theory",
                 difficulty: q.difficulty || "medium",
+                timeLimit: q.timeLimit || TIME_LIMITS.medium,
+                timeLimitMinutes: +((q.timeLimit || TIME_LIMITS.medium) / 60).toFixed(2),
                 score: q.score || 0,
                 feedback: q.feedback || "",
                 confidence: q.confidence || 0,
@@ -772,7 +846,7 @@ export const getInterviewById = async (req, res) => {
             return res.status(404).json({ message: "Interview not found" });
         }
         if (String(interview.userId) !== String(req.userId)) {
-            return res.status(403).json({ message: "Not authorized" });
+            return res.status(403).json({ message: "Not authorized." });
         }
 
         const totalQuestion = interview.questions.length;
@@ -805,6 +879,8 @@ export const getInterviewById = async (req, res) => {
                 question: q.question,
                 type: q.type || "theory",
                 difficulty: q.difficulty || "medium",
+                timeLimit: q.timeLimit || TIME_LIMITS.medium,
+                timeLimitMinutes: +((q.timeLimit || TIME_LIMITS.medium) / 60).toFixed(2),
                 score: q.score || 0,
                 feedback: q.feedback || "",
                 confidence: q.confidence || 0,
